@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Currency inference bug fixed**: Unambiguous currency symbols (`$`, `€`, `£`, `₹`, `¥`) in scraped text now take precedence over the local configuration, preventing misclassification when local config is mismatched.
 - **Frontend npm vulnerabilities resolved** (`npm audit` now reports 0 vulnerabilities) across axios, react-router-dom, @tailwindcss/vite, @tanstack/react-query, vite, tailwindcss, and transitive deps (follow-redirects, brace-expansion, source-map-js).
 
+## [0.8.0] - 2026-12-01
+
+### Added
+- **WooCommerce price write-back.** Stores with Woo sync enabled can now push manual price/stock overrides back to the WooCommerce catalog via `PUT /wp-json/wc/v3/products/{id}`. Configure `woo_write_fields` (default: `price,sale_price,stock`) per store, then click "Push to Woo" on any product-store row that has a mapped WooCommerce product ID.
+- Per-store write control: `woo_write_enabled` toggle and `woo_write_fields` comma-separated list in store settings.
+
+### Changed
+- App version bumped to **0.8.0**.
+- WooCommerce catalog import now stores the remote `woo_product_id` on each product-store link for write-back.
+
 ## [Unreleased]
 
 Nothing yet.
