@@ -117,6 +117,19 @@ export const productsApi = {
     await http.delete(`/products/${productId}/stores/${storeLinkId}/override`)
   },
 
+  wooPushPrice: async (productId: number, storeLinkId: number): Promise<{
+    status: string
+    product_store_id: number
+    woo_product_id: number
+    updated_fields: string[]
+    payload: Record<string, unknown>
+  }> => {
+    const { data } = await http.post(
+      `/import/products/${productId}/stores/${storeLinkId}/woo-push`
+    )
+    return data
+  },
+
   quickAdd: async (body: {
     urls: string[]
     category_id?: number | null

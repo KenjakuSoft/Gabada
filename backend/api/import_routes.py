@@ -39,6 +39,199 @@ from services.api_catalog import (
     import_api_products,
 )
 
+
+async def _woo_update_product(
+    client: httpx.AsyncClient,
+    *,
+    site_url: str,
+    consumer_key: str,
+    consumer_secret: str,
+    product_id: int,
+    payload: dict,
+    preferred_endpoint: str | None = None,
+    preferred_auth_mode: str | None = None,
+) -> httpx.Response:
+    """Update a WooCommerce product via PUT /wp-json/wc/v3/products/{id}."""
+    endpoints = _woo_products_urls(site_url)
+    if preferred_endpoint in endpoints:
+        endpoints = [preferred_endpoint] + [
+            endpoint for endpoint in endpoints if endpoint != preferred_endpoint
+        ]
+
+    auth_modes: list[tuple[str, dict[str, Any]]] = [
+        (
+            "basic auth",
+            {
+                "auth": (consumer_key, consumer_secret),
+                "json": payload,
+            },
+        ),
+        (
+            "query auth",
+            {
+                "auth": None,
+                "json": {
+                    **payload,
+                    "consumer_key": consumer_key,
+                    "consumer_secret": consumer_secret,
+                },
+            },
+        ),
+    ]
+    if preferred_auth_mode:
+        auth_modes.sort(key=lambda item: 0 if item[0] == preferred_auth_mode else 1)
+
+    last_request_error: httpx.RequestError | None = None
+    attempts: list[str] = []
+
+    for endpoint in endpoints:
+        base = endpoint.rsplit("/products", 1)[0]
+        update_url = f"{base}/products/{product_id}"
+        for label, request_kwargs in auth_modes:
+            try:
+                resp = await client.put(
+                    update_url,
+                    auth=request_kwargs["auth"],
+                    json=request_kwargs["json"],
+                )
+            except httpx.RequestError as exc:
+                last_request_error = exc
+                attempts.append(f"{label} via {update_url} unreachable: {exc}")
+                continue
+
+            if resp.status_code in (200, 201):
+                try:
+                    resp.json()
+                except ValueError:
+                    attempts.append(f"{label} via {update_url}: {resp.status_code} OK but returned invalid JSON")
+                    continue
+                return resp
+
+            body_detail = _clip_woo_body(resp.text)
+            status_detail = f"{resp.status_code} {resp.reason_phrase}".strip()
+            if body_detail:
+                attempts.append(f"{label} via {update_url}: {status_detail} - {body_detail}")
+            else:
+                attempts.append(f"{label} via {update_url}: {status_detail}")
+
+    if last_request_error is not None and not attempts:
+        raise HTTPException(status_code=502, detail=f"Cannot reach WooCommerce: {last_request_error}")
+
+    detail = "WooCommerce product update failed. " + " | ".join(attempts[:4])
+    raise HTTPException(status_code=502, detail=detail)
+    """Push local manual price/stock overrides to WooCommerce for a specific product-store link."""
+    db = await get_db()
+    try:
+        # Verify the product-store link exists and get the WooCommerce product ID
+        rows = await db.execute_fetchall(
+            """SELECT
+                   ps.id,
+                   ps.product_url,
+                   ps.woo_product_id,
+                   s.woo_enabled,
+                   s.woo_site_url,
+                   s.woo_consumer_key,
+                   s.woo_consumer_secret,
+                   s.woo_write_fields
+               FROM product_stores ps
+               JOIN stores s ON s.id = ps.store_id
+               WHERE ps.id = ? AND ps.product_id = ?""",
+            (product_store_id, product_id),
+        )
+        if not rows:
+            raise HTTPException(status_code=404, detail="Product-store link not found")
+
+        row = rows[0]
+        if not row["woo_enabled"]:
+            raise HTTPException(status_code=400, detail="Woo sync is not enabled for this store")
+        if not row["woo_product_id"]:
+            raise HTTPException(status_code=400, detail="No WooCommerce product ID mapped for this link")
+        if not row["woo_site_url"] or not row["woo_consumer_key"] or not row["woo_consumer_secret"]:
+            raise HTTPException(status_code=400, detail="Store is missing Woo sync credentials")
+
+        # Get the local overrides
+        override_rows = await db.execute_fetchall(
+            """SELECT manual_price, manual_stock_status, manual_warranty
+               FROM product_store_overrides WHERE product_store_id = ?""",
+            (product_store_id,),
+        )
+        override = override_rows[0] if override_rows else None
+
+        # Build WooCommerce payload based on write_fields
+        write_fields = (row["woo_write_fields"] or "price,sale_price,stock").split(",")
+        woo_payload: dict[str, Any] = {}
+
+        # Get latest price log for context (to know sale price)
+        price_log_rows = await db.execute_fetchall(
+            """SELECT price, discounted_price, stock_status
+               FROM price_logs
+               WHERE product_store_id = ?
+               ORDER BY scraped_at DESC, id DESC LIMIT 1""",
+            (product_store_id,),
+        )
+        latest_log = price_log_rows[0] if price_log_rows else None
+
+        if "price" in write_fields:
+            # Use manual_price if set, otherwise latest regular price
+            price_val = override["manual_price"] if override and override["manual_price"] is not None else None
+            if price_val is not None:
+                woo_payload["regular_price"] = str(price_val)
+            elif latest_log and latest_log["price"] is not None:
+                woo_payload["regular_price"] = str(latest_log["price"])
+
+        if "sale_price" in write_fields:
+            # Use manual override if it implies a sale, or latest discounted
+            # If manual_price is set and lower than regular, treat as sale
+            # Otherwise use latest discounted_price
+            sale_val = None
+            if override and override["manual_price"] is not None:
+                regular_for_compare = override["manual_price"]
+                if latest_log and latest_log["price"] is not None and latest_log["price"] > 0:
+                    # If manual price is lower than regular, it's a sale
+                    if override["manual_price"] < latest_log["price"]:
+                        sale_val = override["manual_price"]
+                elif latest_log and latest_log["discounted_price"] is not None:
+                    sale_val = latest_log["discounted_price"]
+            elif latest_log and latest_log["discounted_price"] is not None:
+                sale_val = latest_log["discounted_price"]
+
+            if sale_val is not None:
+                woo_payload["sale_price"] = str(sale_val)
+
+        if "stock" in write_fields:
+            stock_val = override["manual_stock_status"] if override and override["manual_stock_status"] else None
+            if stock_val is None and latest_log and latest_log["stock_status"]:
+                stock_val = latest_log["stock_status"]
+            if stock_val:
+                woo_payload["stock_status"] = stock_val
+
+        if not woo_payload:
+            raise HTTPException(status_code=400, detail="No writable fields have values to push")
+
+        # Push to WooCommerce
+        async with httpx.AsyncClient(timeout=_WOO_TIMEOUT) as client:
+            resp = await _woo_update_product(
+                client,
+                site_url=row["woo_site_url"],
+                consumer_key=row["woo_consumer_key"],
+                consumer_secret=row["woo_consumer_secret"],
+                product_id=row["woo_product_id"],
+                payload=woo_payload,
+            )
+
+        # Log the push
+        updated_fields = list(woo_payload.keys())
+        return {
+            "status": "pushed",
+            "product_store_id": product_store_id,
+            "woo_product_id": row["woo_product_id"],
+            "updated_fields": updated_fields,
+            "payload": woo_payload,
+        }
+    finally:
+        await db.close()
+
+
 router = APIRouter(prefix="/import", tags=["import"])
 logger = logging.getLogger(__name__)
 
@@ -658,6 +851,7 @@ async def _merge_woo_catalog_item(
     existing_by_url: dict[str, dict],
     existing_by_name: dict[str, dict],
     create_if_missing: bool,
+    woo_product_id: int | None = None,
 ) -> str:
     # Woo permalinks/images come from the remote catalog, not the user —
     # drop non-web schemes instead of persisting them into <a href> data.
@@ -679,6 +873,13 @@ async def _merge_woo_catalog_item(
                 (image_url, match["product_id"]),
             )
             match["image_url"] = image_url
+        # Update woo_product_id if we have one
+        if woo_product_id is not None:
+            await db.execute(
+                "UPDATE product_stores SET woo_product_id = ? WHERE id = ?",
+                (woo_product_id, match["product_store_id"]),
+            )
+            match["woo_product_id"] = woo_product_id
         if normalized_url:
             existing_by_url[normalized_url] = match
         if normalized_name:
@@ -716,12 +917,20 @@ async def _merge_woo_catalog_item(
             scrape_config_json=scrape_config_json,
         )
 
+    # Store woo_product_id on the link
+    if woo_product_id is not None:
+        await db.execute(
+            "UPDATE product_stores SET woo_product_id = ? WHERE id = ?",
+            (woo_product_id, product_store_id),
+        )
+
     payload = {
         "product_id": product_id,
         "canonical_name": name,
         "image_url": image_url,
         "product_store_id": product_store_id,
         "product_url": permalink,
+        "woo_product_id": woo_product_id,
     }
     if normalized_url:
         existing_by_url[normalized_url] = payload
@@ -752,6 +961,7 @@ async def sync_store_woo_catalog(store_id: int) -> WooSyncResult:
                 existing_by_url=existing_by_url,
                 existing_by_name=existing_by_name,
                 create_if_missing=auto_import_new,
+                woo_product_id=preview.woo_id,
             )
             if outcome == "created":
                 created += 1
@@ -906,6 +1116,7 @@ async def woo_import(body: WooImportRequest):
                 existing_by_url=existing_by_url,
                 existing_by_name=existing_by_name,
                 create_if_missing=True,
+                woo_product_id=product["id"],
             )
             if outcome == "created":
                 imported += 1
@@ -1844,3 +2055,194 @@ async def file_commit(body: FileImportCommitRequest):
         skipped=skipped,
         dealer_unavailable_marked=dealer_unavailable_marked,
     )
+
+
+# WooCommerce write-back
+async def _woo_update_product(
+    client: httpx.AsyncClient,
+    *,
+    site_url: str,
+    consumer_key: str,
+    consumer_secret: str,
+    product_id: int,
+    payload: dict,
+    preferred_endpoint: str | None = None,
+    preferred_auth_mode: str | None = None,
+) -> httpx.Response:
+    """Update a WooCommerce product via PUT /wp-json/wc/v3/products/{id}."""
+    endpoints = _woo_products_urls(site_url)
+    if preferred_endpoint in endpoints:
+        endpoints = [preferred_endpoint] + [
+            endpoint for endpoint in endpoints if endpoint != preferred_endpoint
+        ]
+
+    auth_modes: list[tuple[str, dict[str, Any]]] = [
+        (
+            "basic auth",
+            {
+                "auth": (consumer_key, consumer_secret),
+                "json": payload,
+            },
+        ),
+        (
+            "query auth",
+            {
+                "auth": None,
+                "json": {
+                    **payload,
+                    "consumer_key": consumer_key,
+                    "consumer_secret": consumer_secret,
+                },
+            },
+        ),
+    ]
+    if preferred_auth_mode:
+        auth_modes.sort(key=lambda item: 0 if item[0] == preferred_auth_mode else 1)
+
+    last_request_error: httpx.RequestError | None = None
+    attempts: list[str] = []
+
+    for endpoint in endpoints:
+        base = endpoint.rsplit("/products", 1)[0]
+        update_url = f"{base}/products/{product_id}"
+        for label, request_kwargs in auth_modes:
+            try:
+                resp = await client.put(
+                    update_url,
+                    auth=request_kwargs["auth"],
+                    json=request_kwargs["json"],
+                )
+            except httpx.RequestError as exc:
+                last_request_error = exc
+                attempts.append(f"{label} via {update_url} unreachable: {exc}")
+                continue
+
+            if resp.status_code in (200, 201):
+                try:
+                    resp.json()
+                except ValueError:
+                    attempts.append(f"{label} via {update_url}: {resp.status_code} OK but returned invalid JSON")
+                    continue
+                return resp
+
+            body_detail = _clip_woo_body(resp.text)
+            status_detail = f"{resp.status_code} {resp.reason_phrase}".strip()
+            if body_detail:
+                attempts.append(f"{label} via {update_url}: {status_detail} - {body_detail}")
+            else:
+                attempts.append(f"{label} via {update_url}: {status_detail}")
+
+    if last_request_error is not None and not attempts:
+        raise HTTPException(status_code=502, detail=f"Cannot reach WooCommerce: {last_request_error}")
+
+    detail = "WooCommerce product update failed. " + " | ".join(attempts[:4])
+    raise HTTPException(status_code=502, detail=detail)
+    """Push local manual price/stock overrides to WooCommerce for a specific product-store link."""
+    db = await get_db()
+    try:
+        # Verify the product-store link exists and get the WooCommerce product ID
+        rows = await db.execute_fetchall(
+            """SELECT
+                   ps.id,
+                   ps.product_url,
+                   ps.woo_product_id,
+                   s.woo_enabled,
+                   s.woo_site_url,
+                   s.woo_consumer_key,
+                   s.woo_consumer_secret,
+                   s.woo_write_fields
+               FROM product_stores ps
+               JOIN stores s ON s.id = ps.store_id
+               WHERE ps.id = ? AND ps.product_id = ?""",
+            (product_store_id, product_id),
+        )
+        if not rows:
+            raise HTTPException(status_code=404, detail="Product-store link not found")
+
+        row = rows[0]
+        if not row["woo_enabled"]:
+            raise HTTPException(status_code=400, detail="Woo sync is not enabled for this store")
+        if not row["woo_product_id"]:
+            raise HTTPException(status_code=400, detail="No WooCommerce product ID mapped for this link")
+        if not row["woo_site_url"] or not row["woo_consumer_key"] or not row["woo_consumer_secret"]:
+            raise HTTPException(status_code=400, detail="Store is missing Woo sync credentials")
+
+        # Get the local overrides
+        override_rows = await db.execute_fetchall(
+            """SELECT manual_price, manual_stock_status, manual_warranty
+               FROM product_store_overrides WHERE product_store_id = ?""",
+            (product_store_id,),
+        )
+        override = override_rows[0] if override_rows else None
+
+        # Build WooCommerce payload based on write_fields
+        write_fields = (row["woo_write_fields"] or "price,sale_price,stock").split(",")
+        woo_payload: dict[str, Any] = {}
+
+        # Get latest price log for context (to know sale price)
+        price_log_rows = await db.execute_fetchall(
+            """SELECT price, discounted_price, stock_status
+               FROM price_logs
+               WHERE product_store_id = ?
+               ORDER BY scraped_at DESC, id DESC LIMIT 1""",
+            (product_store_id,),
+        )
+        latest_log = price_log_rows[0] if price_log_rows else None
+
+        if "price" in write_fields:
+            # Use manual_price if set, otherwise latest regular price
+            price_val = override["manual_price"] if override and override["manual_price"] is not None else None
+            if price_val is not None:
+                woo_payload["regular_price"] = str(price_val)
+            elif latest_log and latest_log["price"] is not None:
+                woo_payload["regular_price"] = str(latest_log["price"])
+
+        if "sale_price" in write_fields:
+            # Use manual override if it implies a sale, or latest discounted
+            sale_val = None
+            if override and override["manual_price"] is not None:
+                regular_for_compare = override["manual_price"]
+                if latest_log and latest_log["price"] is not None and latest_log["price"] > 0:
+                    # If manual price is lower than regular, it's a sale
+                    if override["manual_price"] < latest_log["price"]:
+                        sale_val = override["manual_price"]
+                elif latest_log and latest_log["discounted_price"] is not None:
+                    sale_val = latest_log["discounted_price"]
+            elif latest_log and latest_log["discounted_price"] is not None:
+                sale_val = latest_log["discounted_price"]
+
+            if sale_val is not None:
+                woo_payload["sale_price"] = str(sale_val)
+
+        if "stock" in write_fields:
+            stock_val = override["manual_stock_status"] if override and override["manual_stock_status"] else None
+            if stock_val is None and latest_log and latest_log["stock_status"]:
+                stock_val = latest_log["stock_status"]
+            if stock_val:
+                woo_payload["stock_status"] = stock_val
+
+        if not woo_payload:
+            raise HTTPException(status_code=400, detail="No writable fields have values to push")
+
+        # Push to WooCommerce
+        async with httpx.AsyncClient(timeout=_WOO_TIMEOUT) as client:
+            resp = await _woo_update_product(
+                client,
+                site_url=row["woo_site_url"],
+                consumer_key=row["woo_consumer_key"],
+                consumer_secret=row["woo_consumer_secret"],
+                product_id=row["woo_product_id"],
+                payload=woo_payload,
+            )
+
+        # Log the push
+        updated_fields = list(woo_payload.keys())
+        return {
+            "status": "pushed",
+            "product_store_id": product_store_id,
+            "woo_product_id": row["woo_product_id"],
+            "updated_fields": updated_fields,
+            "payload": woo_payload,
+        }
+    finally:
+        await db.close()

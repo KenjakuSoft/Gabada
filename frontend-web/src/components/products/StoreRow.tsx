@@ -6,6 +6,7 @@ import {
   Pencil,
   RefreshCw,
   Save,
+  Send,
   Target,
   Trash2,
   X,
@@ -120,6 +121,26 @@ export function StoreRow({
       toast.info(`${store.store_name} unlinked`)
     },
     onError: () => toast.error(`Could not unlink ${store.store_name}`),
+  })
+
+  // WooCommerce push mutation
+  const wooPush = useMutation({
+    mutationFn: () => productsApi.wooPushPrice(productId, store.id),
+    onSuccess: (result) => {
+      qc.invalidateQueries({ queryKey: ['product', productId] })
+      qc.invalidateQueries({ queryKey: ['product-logs', productId] })
+      qc.invalidateQueries({ queryKey: ['products'] })
+      toast.success(
+        `Pushed to WooCommerce: ${result.updated_fields.join(', ')}`,
+        `${store.store_name} updated`
+      )
+    },
+    onError: (err: unknown) => {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data
+          ?.detail ?? 'WooCommerce push failed'
+      toast.error(`Could not push to WooCommerce`, detail)
+    },
   })
 
   const delta = store.latest_price_delta
@@ -251,6 +272,22 @@ export function StoreRow({
               className={`h-4 w-4 ${scrape.isPending ? 'animate-spin' : ''}`}
             />
           </Button>
+          {/* Push to WooCommerce button */}
+          {(store as ProductStoreSummary & { woo_write_enabled?: boolean; woo_write_fields?: string }).woo_write_enabled && store.woo_product_id ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => wooPush.mutate()}
+              disabled={wooPush.isPending}
+              title={
+                wooPush.isPending
+                  ? 'Pushing to WooCommerce...'
+                  : `Push manual price/stock overrides to WooCommerce (${(store as ProductStoreSummary & { woo_write_fields?: string }).woo_write_fields || 'price,sale_price,stock'})`
+              }
+            >
+              <Send className={`h-4 w-4 ${wooPush.isPending ? 'animate-spin' : ''}`} />
+            </Button>
+          ) : null}
           <Button
             variant="ghost"
             size="icon"

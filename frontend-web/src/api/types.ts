@@ -30,6 +30,8 @@ export interface Store {
   woo_consumer_secret: string | null
   woo_auto_import_new: boolean
   woo_last_synced_at: string | null
+  woo_write_enabled: boolean
+  woo_write_fields: string
   api_enabled: boolean
   api_platform: ApiPlatform | null
   api_base_url: string | null
@@ -114,6 +116,7 @@ export interface ProductStoreSummary {
   manual_stock_status: StockStatus | null
   manual_warranty: string | null
   override_note: string | null
+  woo_product_id: number | null
 }
 
 export interface Product {

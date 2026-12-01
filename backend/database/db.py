@@ -144,6 +144,8 @@ async def init_db():
             "ALTER TABLE stores ADD COLUMN woo_consumer_secret TEXT",
             "ALTER TABLE stores ADD COLUMN woo_auto_import_new INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE stores ADD COLUMN woo_last_synced_at DATETIME",
+            "ALTER TABLE stores ADD COLUMN woo_write_enabled INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE stores ADD COLUMN woo_write_fields TEXT NOT NULL DEFAULT 'price,sale_price,stock'",
             "ALTER TABLE stores ADD COLUMN api_enabled INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE stores ADD COLUMN api_platform TEXT",
             "ALTER TABLE stores ADD COLUMN api_base_url TEXT",
@@ -152,6 +154,20 @@ async def init_db():
             "ALTER TABLE stores ADD COLUMN api_auto_import_new INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE stores ADD COLUMN api_last_synced_at DATETIME",
         ]:
+            try:
+                await db.execute(col_sql)
+                await db.commit()
+            except Exception:
+                pass
+
+        for col_sql in [
+            "ALTER TABLE product_stores ADD COLUMN woo_product_id INTEGER",
+        ]:
+            try:
+                await db.execute(col_sql)
+                await db.commit()
+            except Exception:
+                pass
             try:
                 await db.execute(col_sql)
                 await db.commit()

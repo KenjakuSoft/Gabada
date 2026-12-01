@@ -40,7 +40,8 @@ async def _seed_db(path: Path) -> None:
                 product_url TEXT NOT NULL,
                 scrape_config TEXT NOT NULL DEFAULT '{}',
                 is_active INTEGER NOT NULL DEFAULT 1,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                woo_product_id INTEGER
             );
 
             CREATE TABLE price_logs (

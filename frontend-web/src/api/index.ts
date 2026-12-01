@@ -77,6 +77,8 @@ export const storesApi = {
       woo_consumer_key?: string | null
       woo_consumer_secret?: string | null
       woo_auto_import_new?: boolean
+      woo_write_enabled?: boolean
+      woo_write_fields?: string
       api_enabled?: boolean
       api_platform?: ApiPlatform | null
       api_base_url?: string | null

@@ -90,6 +90,8 @@ class StoreCreate(BaseModel):
     woo_consumer_key: str | None = None
     woo_consumer_secret: str | None = None
     woo_auto_import_new: bool = False
+    woo_write_enabled: bool = False
+    woo_write_fields: str = "price,sale_price,stock"
     api_enabled: bool = False
     api_platform: str | None = None
     api_base_url: WebUrl | None = None
@@ -109,6 +111,8 @@ class StoreUpdate(BaseModel):
     woo_consumer_key: str | None = None
     woo_consumer_secret: str | None = None
     woo_auto_import_new: bool | None = None
+    woo_write_enabled: bool | None = None
+    woo_write_fields: str | None = None
     api_enabled: bool | None = None
     api_platform: str | None = None
     api_base_url: WebUrl | None = None
@@ -289,6 +293,7 @@ class ProductStoreSummary(BaseModel):
     manual_stock_status: str | None = None
     manual_warranty: str | None = None
     override_note: str | None = None
+    woo_product_id: int | None = None
 
     model_config = {"from_attributes": True}
 

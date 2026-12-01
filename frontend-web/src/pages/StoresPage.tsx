@@ -516,6 +516,12 @@ export function StoresPage() {
                   ? undefined
                   : () => captureLoginSession.mutate(agg.store.id)
               }
+              onToggleWooWrite={
+                agg.store.woo_enabled && !agg.store.woo_write_enabled
+                  ? (enabled: boolean) =>
+                      storesApi.update(agg.store.id, { woo_write_enabled: enabled, woo_write_fields: 'price,sale_price,stock' })
+                  : undefined
+              }
               syncingWoo={syncWoo.isPending}
               syncingApi={syncApi.isPending}
               capturingLoginSession={
@@ -555,6 +561,7 @@ interface StoreTileProps {
   onSyncApi?: () => void
   onCaptureLoginSession?: () => void
   onClearLoginSession?: () => void
+  onToggleWooWrite?: (enabled: boolean) => void
   syncingWoo: boolean
   syncingApi: boolean
   capturingLoginSession: boolean
@@ -569,6 +576,7 @@ function StoreTile({
   onSyncApi,
   onCaptureLoginSession,
   onClearLoginSession,
+  onToggleWooWrite,
   syncingWoo,
   syncingApi,
   capturingLoginSession,
@@ -645,6 +653,20 @@ function StoreTile({
             )}
             Sync now
           </Button>
+          {store.woo_write_enabled ? (
+            <Badge variant="success" className="text-[10px]">
+              Write: {store.woo_write_fields}
+            </Badge>
+          ) : (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => onToggleWooWrite?.(true)}
+              className="h-7 px-2 text-[11px]"
+            >
+              Enable write
+            </Button>
+          )}
         </div>
       ) : null}
 

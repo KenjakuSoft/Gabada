@@ -62,7 +62,8 @@ _STORE_SUMMARIES_SELECT = """
         pso.manual_price,
         pso.manual_stock_status,
         pso.manual_warranty,
-        pso.override_note
+        pso.override_note,
+        ps.woo_product_id
     FROM product_stores ps
     JOIN stores s ON s.id = ps.store_id
     LEFT JOIN price_logs pl ON pl.id = (
@@ -209,6 +210,7 @@ def _row_to_product_store_summary(row: aiosqlite.Row) -> ProductStoreSummary:
         manual_stock_status=row["manual_stock_status"],
         manual_warranty=row["manual_warranty"],
         override_note=row["override_note"],
+        woo_product_id=row["woo_product_id"] if "woo_product_id" in row.keys() else None,
     )
 
 
