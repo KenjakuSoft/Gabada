@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Currency inference bug fixed**: Unambiguous currency symbols (`$`, `€`, `£`, `₹`, `¥`) in scraped text now take precedence over the local configuration, preventing misclassification when local config is mismatched.
 - **Frontend npm vulnerabilities resolved** (`npm audit` now reports 0 vulnerabilities) across axios, react-router-dom, @tailwindcss/vite, @tanstack/react-query, vite, tailwindcss, and transitive deps (follow-redirects, brace-expansion, source-map-js).
 
+## [0.8.1] - 2026-12-01
+
+### Fixed
+- **Store creation API regression.** The `_row_to_store` helper crashed on older databases missing the `woo_write_enabled` / `woo_write_fields` columns (added in 0.8.0). Now uses safe `row.keys()` checks with defaults.
+
+### Changed
+- App version bumped to **0.8.1**.
+
 ## [0.8.0] - 2026-12-01
 
 ### Added
